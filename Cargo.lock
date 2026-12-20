@@ -741,6 +741,7 @@ dependencies = [
  "once_cell",
  "openvr",
  "real_c_string",
+ "region 4.0.2",
  "thiserror 1.0.69",
  "tokio",
  "tracing",
@@ -1651,6 +1652,18 @@ dependencies = [
  "libc",
  "mach2",
  "windows-sys 0.52.0",
+]
+
+[[package]]
+name = "region"
+version = "4.0.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2b10e978c1a7aa9afdb6335ae83434a3fc887728389816733488623e4c63f1c5"
+dependencies = [
+ "bitflags 2.13.2",
+ "libc",
+ "mach2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

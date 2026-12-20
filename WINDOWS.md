@@ -81,9 +81,9 @@ Brightness and microphone noise cancellation use the `vivepro2.brightness` and `
 
 The replacement supplies display geometry, lens distortion, and headset configuration. SteamVR's lighthouse driver supplies tracking, poses, swap textures, and `IVRDriverDirectModeComponent_009`.
 
-`native/directmode009-proxy` is a separate diagnostic experiment for HTC's older DirectMode 007 interface. It is not required by the replacement and is not installed by `dist/install.ps1`.
+The active replacement does not load HTC's viveVR, HVR, or ViveVRSDK libraries. No HTC DirectMode proxy or VIVE Console compositor is required.
 
-`native/hvr-init-probe` contains initialization and compositor-protocol probes used during reverse engineering. These diagnostics are also unnecessary for normal use.
+Optional reverse-engineering tools are kept under [`native/diagnostics`](native/diagnostics/README.md). They are not installed by `dist/install.ps1`, are not part of the replacement driver, and are not needed for normal use.
 
 ## Known limitations
 

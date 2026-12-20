@@ -88,7 +88,7 @@ fn set_hmd_properties(container: PropertyContainerHandle_t, mode: Mode) {
 			),
 			Property::new(
 				ETrackedDeviceProperty::Prop_DisplaySupportsRuntimeFramerateChange_Bool,
-				PropertyValue::Bool(false),
+				PropertyValue::Bool(!cfg!(windows)),
 			),
 		],
 	);
@@ -337,6 +337,7 @@ impl ITrackedDeviceServerDriver for HmdDriver {
 		info!("hmd activated as device {unObjectId}");
 		let container = PROPERTIES.TrackedDeviceToPropertyContainer(unObjectId);
 		set_hmd_properties(container, self.mode);
+		#[cfg(windows)]
 		if let Err(err) = ViveDevice::open_first().and_then(|vive| vive.set_panel_ready()) {
 			warn!("failed to enable hmd panel: {err}");
 		}
@@ -376,6 +377,7 @@ impl ITrackedDeviceServerDriver for HmdDriver {
 				warn!("status updater thread panicked");
 			}
 		}
+		#[cfg(windows)]
 		if let Err(err) = ViveDevice::open_first().and_then(|vive| vive.set_panel_standby()) {
 			warn!("failed to put hmd panel in standby: {err}");
 		}
@@ -461,6 +463,7 @@ unsafe extern "C" fn tracked_device_added(
 
 pub fn prepare_hmd() -> Result<()> {
 	let vive = ViveDevice::open_first()?;
+	#[cfg(windows)]
 	vive.prepare_display()?;
 
 	let mode = {

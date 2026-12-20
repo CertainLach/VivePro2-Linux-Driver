@@ -45,7 +45,7 @@ if ($Running) {
 }
 $ProxyDll = Join-Path $Source "bin\driver_viveVR.dll"
 if (-not (Test-Path -LiteralPath $ProxyDll)) {
-	throw "Proxy DLL not found. Run native/directmode009-proxy/build.ps1 first."
+	throw "Proxy DLL not found. Run native/diagnostics/directmode009-proxy/build.ps1 first."
 }
 if (-not $OriginalDll) {
 	$OriginalDll = Join-Path $SourceDriver "bin\win64\driver_viveVR.dll"
