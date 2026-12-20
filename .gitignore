@@ -3,3 +3,6 @@
 /.direnv
 /dist-proxy/lens-server/lens-server.exe
 /dist-proxy/driver_lighthouse.so
+/dist/bin/win64/
+/native/*/bin/
+/native/*/build/

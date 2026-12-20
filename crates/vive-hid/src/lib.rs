@@ -357,6 +357,33 @@ impl ViveDevice {
 	pub fn query_modes(&self) -> Vec<Mode> {
 		VIVE_PRO_2_MODES.into_iter().collect()
 	}
+	pub fn prepare_display(&self) -> Result<(), Error> {
+		self.set_brightness(130)?;
+		for command in [
+			"codecreg=9c9,8c",
+			"codecreg=9c8,a4",
+			"codecreg=9d0,0",
+			"codecreg=1c008f,0",
+			"codecreg=1c0005,9",
+			"codecreg=1c0005,8000",
+		] {
+			self.write_feature(0x04, 0x2971, command.as_bytes())?;
+		}
+		self.set_panel_ready()?;
+		Ok(())
+	}
+	fn set_panel_state(&self, state: u8) -> Result<(), Error> {
+		let mut data = [0u8; 56];
+		data[6] = 2;
+		data[41] = state;
+		self.write_feature(0x04, 0x2978, &data)
+	}
+	pub fn set_panel_ready(&self) -> Result<(), Error> {
+		self.set_panel_state(0x7a)
+	}
+	pub fn set_panel_standby(&self) -> Result<(), Error> {
+		self.set_panel_state(0x7c)
+	}
 	pub fn set_mode(&self, resolution: u8) -> Result<(), Error> {
 		self.write_feature(0x04, 0x2970, b"wireless,0")?;
 		self.write_feature(0x04, 0x2970, format!("dtd,{}", resolution).as_bytes())?;
@@ -368,7 +395,7 @@ impl ViveDevice {
 		self.write_feature(
 			0x04,
 			0x2970,
-			format!("setbrightness,{}", brightness.min(130)).as_bytes(),
+			format!("setbrightness,{},1000,1000", brightness.min(130)).as_bytes(),
 		)
 	}
 	pub fn set_status_polling(&self, enabled: bool) -> Result<(), Error> {

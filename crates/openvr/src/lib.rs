@@ -2287,8 +2287,9 @@ pub trait IVRDisplayComponent {
 	fn ComputeDistortion(&self, eEye: EVREye, fU: f32, fV: f32) -> DistortionCoordinates_t;
 	fn ComputeInverseDistortion(
 		&self,
-		idk1: *mut HmdVector2_t,
+		pResult: *mut HmdVector2_t,
 		eEye: EVREye,
+		unChannel: u32,
 		fU: f32,
 		fV: f32,
 	) -> i32;

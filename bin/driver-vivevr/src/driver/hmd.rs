@@ -1,12 +1,10 @@
 use std::{
-	env::var_os,
-	ffi::{c_void, CStr, OsString},
+	ffi::{c_void, CStr},
 	os::raw::c_char,
-	process::Command,
 	rc::Rc,
 	sync::{
 		atomic::{AtomicBool, Ordering},
-		Arc, OnceLock,
+		Arc, Mutex, OnceLock,
 	},
 	thread,
 	time::{Duration, Instant},
@@ -19,6 +17,9 @@ use crate::{
 	settings::{set_properties, Property, PropertyValue, Setting, PROPERTIES},
 	Error, Result,
 };
+#[cfg(not(windows))]
+use std::{env::var_os, ffi::OsString, process::Command};
+
 use cppvtbl::{impl_vtables, HasVtable, VtableRef, WithVtables};
 use lens_distortion::{Eye, LensClient, LensLibrary, StubClient};
 use openvr::{ETrackedDeviceProperty, HmdVector2_t, IVRProperties, PropertyContainerHandle_t};
@@ -87,7 +88,7 @@ fn set_hmd_properties(container: PropertyContainerHandle_t, mode: Mode) {
 			),
 			Property::new(
 				ETrackedDeviceProperty::Prop_DisplaySupportsRuntimeFramerateChange_Bool,
-				PropertyValue::Bool(true),
+				PropertyValue::Bool(false),
 			),
 		],
 	);
@@ -97,6 +98,55 @@ fn set_hmd_properties(container: PropertyContainerHandle_t, mode: Mode) {
 struct HmdDisplay {
 	lens: Rc<dyn LensClient>,
 	mode: Mode,
+}
+
+#[cfg(windows)]
+type ComputeDistortionCpp = unsafe extern "C" fn(
+	&VtableRef<IVRDisplayComponentVtable>,
+	*mut DistortionCoordinates_t,
+	EVREye,
+	f32,
+	f32,
+) -> *mut DistortionCoordinates_t;
+
+#[cfg(windows)]
+unsafe extern "C" fn compute_distortion_cpp(
+	this: &VtableRef<IVRDisplayComponentVtable>,
+	pResult: *mut DistortionCoordinates_t,
+	eEye: EVREye,
+	fU: f32,
+	fV: f32,
+) -> *mut DistortionCoordinates_t {
+	let top = unsafe { &*(this as *const _ as *const WithVtables<HmdDisplay>) };
+	let result = IVRDisplayComponent::ComputeDistortion(&**top, eEye, fU, fV);
+	unsafe { pResult.write(result) };
+	pResult
+}
+
+#[cfg(not(windows))]
+fn create_display(lens: Rc<dyn LensClient>, mode: Mode) -> *mut c_void {
+	let display = Box::leak(Box::new(WithVtables::new(HmdDisplay { lens, mode })));
+	VtableRef::into_raw_mut(HasVtable::<IVRDisplayComponentVtable>::get_mut(display)) as *mut c_void
+}
+
+#[cfg(windows)]
+fn create_display(lens: Rc<dyn LensClient>, mode: Mode) -> *mut c_void {
+	let display = Box::leak(Box::new(WithVtables::new(HmdDisplay { lens, mode })));
+	let generated = &IVRDisplayComponentVtableForHmdDisplay;
+	let table = Box::leak(Box::new(IVRDisplayComponentVtable {
+		GetWindowBounds: generated.GetWindowBounds,
+		IsDisplayOnDesktop: generated.IsDisplayOnDesktop,
+		IsDisplayRealDisplay: generated.IsDisplayRealDisplay,
+		GetRecommendedRenderTargetSize: generated.GetRecommendedRenderTargetSize,
+		GetEyeOutputViewport: generated.GetEyeOutputViewport,
+		GetProjectionRaw: generated.GetProjectionRaw,
+		ComputeDistortion: unsafe {
+			std::mem::transmute::<ComputeDistortionCpp, _>(compute_distortion_cpp)
+		},
+		ComputeInverseDistortion: generated.ComputeInverseDistortion,
+	}));
+	unsafe { (*display.vtables_mut()).0 = VtableRef::new(table) };
+	VtableRef::into_raw_mut(HasVtable::<IVRDisplayComponentVtable>::get_mut(display)) as *mut c_void
 }
 
 impl IVRDisplayComponent for HmdDisplay {
@@ -207,13 +257,12 @@ impl IVRDisplayComponent for HmdDisplay {
 
 	fn ComputeInverseDistortion(
 		&self,
-		_idk1: *mut HmdVector2_t,
+		_pResult: *mut HmdVector2_t,
 		_eEye: EVREye,
+		_unChannel: u32,
 		_fU: f32,
 		_fV: f32,
 	) -> i32 {
-		// Not entirely sure what should this function do, but original impl has only `xor eax eax; retn` inside,
-		// so fine by me. Not delegating to real display, to prevent it from somehow breaking in the future.
 		0
 	}
 }
@@ -224,6 +273,7 @@ pub struct HmdDriver {
 	display: *mut c_void,
 	mode: Mode,
 	status_updater_stop: Arc<AtomicBool>,
+	status_updater_thread: Mutex<Option<thread::JoinHandle<()>>>,
 }
 
 fn run_status_updater(
@@ -287,10 +337,13 @@ impl ITrackedDeviceServerDriver for HmdDriver {
 		info!("hmd activated as device {unObjectId}");
 		let container = PROPERTIES.TrackedDeviceToPropertyContainer(unObjectId);
 		set_hmd_properties(container, self.mode);
+		if let Err(err) = ViveDevice::open_first().and_then(|vive| vive.set_panel_ready()) {
+			warn!("failed to enable hmd panel: {err}");
+		}
 
 		self.status_updater_stop.store(false, Ordering::Relaxed);
 		let stop = self.status_updater_stop.clone();
-		if let Err(err) = thread::Builder::new()
+		match thread::Builder::new()
 			.name("vive-status".to_owned())
 			.spawn(move || {
 				if let Err(err) = HmdInput::new(container)
@@ -299,7 +352,13 @@ impl ITrackedDeviceServerDriver for HmdDriver {
 					error!("status updater failed: {err}");
 				}
 			}) {
-			error!("failed to spawn status updater: {err}");
+			Ok(handle) => {
+				*self
+					.status_updater_thread
+					.lock()
+					.expect("status updater lock") = Some(handle);
+			}
+			Err(err) => error!("failed to spawn status updater: {err}"),
 		}
 
 		EVRInitError::VRInitError_None
@@ -307,6 +366,19 @@ impl ITrackedDeviceServerDriver for HmdDriver {
 
 	fn Deactivate(&self) {
 		self.status_updater_stop.store(true, Ordering::Relaxed);
+		if let Some(handle) = self
+			.status_updater_thread
+			.lock()
+			.expect("status updater lock")
+			.take()
+		{
+			if handle.join().is_err() {
+				warn!("status updater thread panicked");
+			}
+		}
+		if let Err(err) = ViveDevice::open_first().and_then(|vive| vive.set_panel_standby()) {
+			warn!("failed to put hmd panel in standby: {err}");
+		}
 		self.real.Deactivate()
 	}
 
@@ -365,6 +437,7 @@ fn wrap_hmd(
 		display: prepared.display,
 		mode: prepared.mode,
 		status_updater_stop: Default::default(),
+		status_updater_thread: Default::default(),
 	})));
 	Ok(HasVtable::<ITrackedDeviceServerDriverVtable>::get(hmd))
 }
@@ -388,6 +461,7 @@ unsafe extern "C" fn tracked_device_added(
 
 pub fn prepare_hmd() -> Result<()> {
 	let vive = ViveDevice::open_first()?;
+	vive.prepare_display()?;
 
 	let mode = {
 		let res = HMD_RESOLUTION.get();
@@ -399,6 +473,10 @@ pub fn prepare_hmd() -> Result<()> {
 		);
 		HMD_RESOLUTION.set(mode.id as i32);
 
+		info!(
+			"setting display mode {}: {}x{} at {} Hz",
+			mode.id, mode.width, mode.height, mode.frame_rate
+		);
 		vive.set_mode(mode.id)?;
 		mode
 	};
@@ -431,9 +509,7 @@ pub fn prepare_hmd() -> Result<()> {
 			Rc::new(StubClient)
 		});
 
-	let display = Box::leak(Box::new(WithVtables::new(HmdDisplay { lens, mode })));
-	let display = VtableRef::into_raw_mut(HasVtable::<IVRDisplayComponentVtable>::get_mut(display))
-		as *mut c_void;
+	let display = create_display(lens, mode);
 	PREPARED_HMD
 		.set(PreparedHmd { display, mode })
 		.map_err(|_| Error::Internal("hmd is already prepared"))?;
@@ -441,6 +517,7 @@ pub fn prepare_hmd() -> Result<()> {
 	hook_tracked_device_added(tracked_device_added)
 }
 
+#[cfg(not(windows))]
 fn fatal(s: String) {
 	let zenity = var_os("STEAM_ZENITY").unwrap_or_else(|| OsString::from("zenity"));
 	let mut cmd = Command::new(zenity);
@@ -456,4 +533,29 @@ fn fatal(s: String) {
 			warn!("fatal error {s} remains unnoticed: {e}")
 		}
 	}
+}
+
+#[cfg(windows)]
+fn fatal(s: String) {
+	#[link(name = "user32")]
+	unsafe extern "system" {
+		fn MessageBoxW(
+			window: *mut c_void,
+			text: *const u16,
+			caption: *const u16,
+			kind: u32,
+		) -> i32;
+	}
+	const MB_ICONERROR: u32 = 0x10;
+
+	let text = s.encode_utf16().chain(Some(0)).collect::<Vec<_>>();
+	let caption = "Vive Pro 2 driver\0".encode_utf16().collect::<Vec<_>>();
+	unsafe {
+		MessageBoxW(
+			std::ptr::null_mut(),
+			text.as_ptr(),
+			caption.as_ptr(),
+			MB_ICONERROR,
+		)
+	};
 }

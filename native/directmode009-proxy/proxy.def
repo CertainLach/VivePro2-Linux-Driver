@@ -1,0 +1,3 @@
+LIBRARY driver_viveVR
+EXPORTS
+	HmdDriverFactory

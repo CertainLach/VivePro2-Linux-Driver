@@ -1,0 +1,23 @@
+[
+	{
+		"title": "Vive Pro 2",
+		"values": [
+			{
+				"name": "/settings/vivepro2/resolution",
+				"type": "int",
+				"control": "select",
+				"label": "Resolution and refresh rate",
+				"text": "Restart SteamVR after changing the display mode.",
+				"requires_restart": true,
+				"options": [
+					{ "value": "0", "label": "2448 x 1224 at 90 Hz" },
+					{ "value": "1", "label": "2448 x 1224 at 120 Hz" },
+					{ "value": "2", "label": "3264 x 1632 at 90 Hz" },
+					{ "value": "3", "label": "3680 x 1836 at 90 Hz" },
+					{ "value": "4", "label": "4896 x 2448 at 90 Hz" },
+					{ "value": "5", "label": "4896 x 2448 at 120 Hz" }
+				]
+			}
+		]
+	}
+]

@@ -1,5 +1,5 @@
 # Vive Pro 2 linux driver
-/driver_lighthouse.so
+/driver_viveVR.so
 ## Why
 
 Because HTC doesn't care about non-windows users, even if OG Vive worked just fine for them
@@ -59,7 +59,15 @@ The only modified SteamVR file is room setup `sharedassets0.assets` (backed up a
 
 If older version of this driver (which replaced `driver_lighthouse.so`) was installed, restore SteamVR installation first: Manage => Installed Files => Verify integrity in tool files
 
+### Windows (experimental)
+
+The replacement can be built and used on Windows with SteamVR's lighthouse tracking and DirectMode 009 support. VIVE Console is not required during normal use.
+
+See [WINDOWS.md](WINDOWS.md) for build and installation instructions, HTC runtime isolation, recommended settings, display modes, limitations, and restoration.
+
 ## Configuration
+
+Resolution and refresh rate can be changed in SteamVR Settings => Vive Pro 2. Restart SteamVR after changing the display mode.
 
 In `steamvr.vrsettings`:
 
