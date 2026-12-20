@@ -46,6 +46,19 @@ fn map_eye(eye: EVREye) -> Eye {
 }
 
 fn set_hmd_properties(container: PropertyContainerHandle_t, mode: Mode) {
+	// Vive Pro 2 4896x2448 (modes 4 @90 and 5 @120) needs DSC to fit the panel
+	// link. Exact params recovered from HTC ViveVRCompositor logs at BOTH refresh
+	// rates - identical: "Set DSC parameter: version = 17, sliceCount = 8,
+	// outputBpp = 128" (outputBpp 128 = 8.0 bpp x16, matching the EDID VESA DSC
+	// block). vrcompositor reads props 2110/2111/2112 at mode-set and enables DSC
+	// only when version!=0. sliceCount=8 is specific to 4896 width, so all other
+	// modes get DSC off.
+	let dsc_on = mode.width == 4896 && mode.height == 2448;
+	let (dsc_version, dsc_slices, dsc_bppx16) = if dsc_on {
+		(17i32, 8i32, 128i32)
+	} else {
+		(0i32, 0i32, 0i32)
+	};
 	set_properties(
 		container,
 		vec![
@@ -89,6 +102,19 @@ fn set_hmd_properties(container: PropertyContainerHandle_t, mode: Mode) {
 			Property::new(
 				ETrackedDeviceProperty::Prop_DisplaySupportsRuntimeFramerateChange_Bool,
 				PropertyValue::Bool(false),
+			),
+			// DSC config (props 2110/2111/2112) that vrcompositor reads at mode-set.
+			Property::new(
+				ETrackedDeviceProperty::Prop_DSCVersion_Int32,
+				PropertyValue::Int32(dsc_version),
+			),
+			Property::new(
+				ETrackedDeviceProperty::Prop_DSCSliceCount_Int32,
+				PropertyValue::Int32(dsc_slices),
+			),
+			Property::new(
+				ETrackedDeviceProperty::Prop_DSCBPPx16_Int32,
+				PropertyValue::Int32(dsc_bppx16),
 			),
 		],
 	);
