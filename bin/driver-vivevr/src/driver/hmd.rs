@@ -24,7 +24,7 @@ use cppvtbl::{impl_vtables, HasVtable, VtableRef, WithVtables};
 use lens_distortion::{Eye, LensClient, LensLibrary, StubClient};
 use openvr::{ETrackedDeviceProperty, HmdVector2_t, IVRProperties, PropertyContainerHandle_t};
 use tracing::{error, info, instrument, warn};
-use vive_hid::{Mode, SteamDevice, ViveDevice};
+use vive_hid::{MAX_BRIGHTNESS, Mode, SteamDevice, ViveDevice};
 
 use crate::openvr::{
 	DistortionCoordinates_t, DriverPose_t, ETrackedDeviceClass, EVREye, EVRInitError,
@@ -33,8 +33,10 @@ use crate::openvr::{
 };
 
 const HMD_RESOLUTION: Setting<i32> = setting!("vivepro2", "resolution");
-const BRIGHTNESS: Setting<i32> = setting!("vivepro2", "brightness");
 const NOISE_CANCEL: Setting<bool> = setting!("vivepro2", "noiseCancel");
+// SteamVR's built-in HMD brightness slider writes this global setting; the
+// driver mirrors it onto the panel's setbrightness command in real time.
+const ANALOG_GAIN: Setting<f32> = setting!("steamvr", "analogGain");
 
 const STATUS_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -43,6 +45,16 @@ fn map_eye(eye: EVREye) -> Eye {
 		EVREye::Eye_Left => Eye::Left,
 		EVREye::Eye_Right => Eye::Right,
 	}
+}
+
+/// Maps a SteamVR analog-gain value (0.0..=1.0) to the Vive Pro 2 brightness
+/// byte for real-time updates. The panel goes completely dark below ~8%, so
+/// the slider's full travel is mapped onto 10%..100% of panel brightness
+/// (13..130): a usable minimum at the bottom, full brightness at the top.
+fn brightness_from_gain(gain: f32) -> u8 {
+	const MIN_FRACTION: f32 = 0.10;
+	let fraction = MIN_FRACTION + gain.clamp(0.0, 1.0) * (1.0 - MIN_FRACTION);
+	(fraction * (MAX_BRIGHTNESS as f32)).round() as u8
 }
 
 fn set_hmd_properties(container: PropertyContainerHandle_t, mode: Mode) {
@@ -114,6 +126,21 @@ fn set_hmd_properties(container: PropertyContainerHandle_t, mode: Mode) {
 			Property::new(
 				ETrackedDeviceProperty::Prop_DSCBPPx16_Int32,
 				PropertyValue::Int32(dsc_bppx16),
+			),
+			// SteamVR's built-in HMD brightness slider (analog gain) - how the Index
+			// and other HMDs expose brightness. The driver mirrors the slider value
+			// (steamvr.analogGain) onto the panel's setbrightness command live.
+			Property::new(
+				ETrackedDeviceProperty::Prop_DisplaySupportsAnalogGain_Bool,
+				PropertyValue::Bool(true),
+			),
+			Property::new(
+				ETrackedDeviceProperty::Prop_DisplayMinAnalogGain_Float,
+				PropertyValue::Float(0.0),
+			),
+			Property::new(
+				ETrackedDeviceProperty::Prop_DisplayMaxAnalogGain_Float,
+				PropertyValue::Float(1.0),
 			),
 		],
 	);
@@ -318,7 +345,17 @@ fn run_status_updater(
 	let mut audio_keys = HmdAudioKeys::default();
 	let mut last_ipd = 0;
 	let mut last_status = Instant::now();
+	// Real-time brightness: follow SteamVR's analog-gain slider (analogGain),
+	// which the Video-settings brightness slider writes.
+	let mut last_brightness = brightness_from_gain(ANALOG_GAIN.get());
 	while !stop.load(Ordering::Relaxed) {
+		let brightness = brightness_from_gain(ANALOG_GAIN.get());
+		if brightness != last_brightness {
+			last_brightness = brightness;
+			if let Err(e) = vive.set_brightness(brightness) {
+				warn!("brightness update failed: {e}");
+			}
+		}
 		match vive.read_status(500)? {
 			Some(status) => {
 				last_status = Instant::now();
@@ -512,13 +549,13 @@ pub fn prepare_hmd() -> Result<()> {
 		vive.toggle_noise_canceling(nc)?;
 	}
 	{
-		let mut brightness = BRIGHTNESS.get();
-		if brightness == 0 {
-			brightness = 130;
-		}
-		BRIGHTNESS.set(brightness);
-
-		vive.set_brightness(brightness as u8)?;
+		// Brightness is driven at runtime by SteamVR's analog-gain slider
+		// (steamvr.analogGain); apply the current value here and let the
+		// status-thread watcher keep it in sync.
+		let gain = ANALOG_GAIN.get().clamp(0.0, 1.0);
+		let brightness = brightness_from_gain(gain);
+		info!("display brightness: gain {gain:.3} -> {brightness}");
+		vive.set_brightness(brightness)?;
 	}
 
 	let vive_config = vive.read_config()?;

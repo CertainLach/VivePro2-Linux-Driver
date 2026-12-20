@@ -84,11 +84,7 @@ Reconfigures helmet to specified resolution/framerate before startup
 
 Similar to original vive console utility
 
-`vivepro2.brightness`: `1-130`, 130 by default
-
-Display brightness
-
-Original vive console seems to fade from 0 to 130 on start, and then no longer touch this setting
+Display brightness is adjusted live with the SteamVR brightness slider, which writes the `steamvr.analogGain` setting; the driver mirrors it onto the panel. There is no `vivepro2.brightness` key.
 
 `vivepro2.noiseCancel`: `true/false`, disabled by default
 

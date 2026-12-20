@@ -9,7 +9,7 @@ Tested with SteamVR 2.19.7, a wired Vive Pro 2, and an AMD Radeon RX 7800 XT. St
 - Native HTC lens-distortion loading and per-eye/RGB distortion.
 - Headset codec, brightness, and panel-power initialization.
 - DirectMode 009 through SteamVR's lighthouse component.
-- Resolution and refresh-rate selection in SteamVR settings.
+- Resolution and refresh-rate selection in SteamVR settings, plus a real-time brightness slider.
 - Panel ready/standby handling and clean HID worker shutdown.
 - An installer that registers the replacement without replacing HTC or SteamVR binaries.
 
@@ -75,7 +75,7 @@ Change **SteamVR Settings → Vive Pro 2 → Resolution and refresh rate**, then
 
 Modes 1 and 5 received the most Windows testing. Mode 5 has four times as many pixels as mode 1. SteamVR Home showed much higher GPU load and reprojection at mode 5; lowering SteamVR Home's per-application render scale or using mode 1 gives it more frame-time headroom. Beat Saber performed substantially better than SteamVR Home in the measured mode 5 session.
 
-Brightness and microphone noise cancellation use the `vivepro2.brightness` and `vivepro2.noiseCancel` settings documented in `README.md`.
+Microphone noise cancellation uses the `vivepro2.noiseCancel` setting documented in `README.md`. Display brightness is controlled live by the SteamVR brightness slider.
 
 ## DirectMode architecture
 
