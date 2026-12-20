@@ -68,7 +68,7 @@ fn set_hmd_properties(container: PropertyContainerHandle_t, mode: Mode) {
 			),
 			Property::new(
 				ETrackedDeviceProperty::Prop_DisplaySupportsMultipleFramerates_Bool,
-				PropertyValue::Bool(true),
+				PropertyValue::Bool(false),
 			),
 			Property::new(
 				ETrackedDeviceProperty::Prop_SecondsFromVsyncToPhotons_Float,
@@ -91,13 +91,12 @@ fn set_hmd_properties(container: PropertyContainerHandle_t, mode: Mode) {
 				ETrackedDeviceProperty::Prop_UserHeadToEyeDepthMeters_Float,
 				PropertyValue::Float(0.015),
 			),
+			// Only advertise the current mode's refresh rate. 90/120 is chosen by
+			// the resolution mode (vivepro2.resolution), not by a runtime selector,
+			// so a 90/120 dropdown would be a control that does nothing.
 			Property::new(
 				ETrackedDeviceProperty::Prop_DisplayAvailableFrameRates_Float_Array,
-				PropertyValue::FloatArray(if mode.frame_rate == 90.0 {
-					vec![90.0, 120.0]
-				} else {
-					vec![120.0, 90.0]
-				}),
+				PropertyValue::FloatArray(vec![mode.frame_rate]),
 			),
 			Property::new(
 				ETrackedDeviceProperty::Prop_DisplaySupportsRuntimeFramerateChange_Bool,

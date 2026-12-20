@@ -1,6 +1,7 @@
 [
 	{
 		"title": "Vive Pro 2",
+		"show_without_hmd": true,
 		"values": [
 			{
 				"name": "/settings/vivepro2/resolution",
