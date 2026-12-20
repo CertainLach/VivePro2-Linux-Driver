@@ -63,7 +63,7 @@ If older version of this driver (which replaced `driver_lighthouse.so`) was inst
 
 The replacement can be built and used on Windows with SteamVR's lighthouse tracking and DirectMode 009 support. VIVE Console is not required during normal use.
 
-See [WINDOWS.md](WINDOWS.md) for build and installation instructions, HTC runtime isolation, recommended settings, display modes, limitations, and restoration.
+See [WINDOWS.md](WINDOWS.md) for the prebuilt installer, build-from-source instructions, the driver switcher, HTC runtime isolation, recommended settings, display modes, limitations, and restoration.
 
 ## Configuration
 

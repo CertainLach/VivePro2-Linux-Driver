@@ -2,7 +2,7 @@
 param(
 	[switch]$Restore,
 	[string]$SteamVR = "${env:ProgramFiles(x86)}\Steam\steamapps\common\SteamVR",
-	[string]$Target = (Join-Path $env:LOCALAPPDATA "VivePro2-Driver"),
+	[string]$Target = (Join-Path $env:ProgramW6432 "VivePro2-Driver"),
 	[string]$OriginalDriver = ""
 )
 
@@ -14,6 +14,19 @@ if (-not (Test-Path -LiteralPath $VrPathReg)) {
 }
 if (-not $OriginalDriver) {
 	$OriginalDriver = Join-Path (Split-Path -Parent $SteamVR) "VIVEDriver\App\ViveVRRuntime\ViveVR_openvr_driver\ViveVR"
+}
+
+# Installing into Program Files needs admin rights. The Setup.exe path is already
+# elevated; a direct run (e.g. from a source checkout) may not be, so relaunch
+# ourselves elevated. -Restore is invoked by the (elevated) uninstaller and never
+# relaunches.
+if (-not $Restore) {
+	$id = [Security.Principal.WindowsIdentity]::GetCurrent()
+	$principal = New-Object Security.Principal.WindowsPrincipal($id)
+	if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+		Start-Process powershell -Verb RunAs -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$PSCommandPath`"")
+		return
+	}
 }
 
 function Get-ViveDrivers {
@@ -64,11 +77,9 @@ Copy-Item -LiteralPath (Join-Path $Source "bin\win64") -Destination (Join-Path $
 Copy-Item -LiteralPath (Join-Path $Source "resources") -Destination $Target -Recurse -Force
 Copy-Item -LiteralPath $PSCommandPath -Destination $Target -Force
 Copy-Item -LiteralPath (Join-Path $Source "vive-runtime.ps1") -Destination $Target -Force
-foreach ($Tool in @("switch-gui.ps1", "Switch.bat")) {
-	$ToolPath = Join-Path $Source $Tool
-	if (Test-Path -LiteralPath $ToolPath) {
-		Copy-Item -LiteralPath $ToolPath -Destination $Target -Force
-	}
+$Exe = Join-Path $Source "switch-gui.exe"
+if (Test-Path -LiteralPath $Exe) {
+	Copy-Item -LiteralPath $Exe -Destination $Target -Force
 }
 
 foreach ($Driver in @(Get-ViveDrivers)) {
@@ -82,4 +93,4 @@ if ($LASTEXITCODE -ne 0) {
 	throw "Failed to register $Target"
 }
 Write-Host "Vive Pro 2 driver installed at $Target. Start SteamVR with VIVE Console closed."
-Write-Host "Use Switch.bat (or switch-gui.ps1) in that folder to swap between this driver and HTC later."
+Write-Host "Use the 'Vive Pro 2 Driver Switcher' Start Menu entry (or $Target\switch-gui.exe) to swap between this driver and HTC later."

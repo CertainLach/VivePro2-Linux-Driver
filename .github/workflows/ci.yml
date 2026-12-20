@@ -16,8 +16,8 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
 
-      - name: Build driver
-        run: cargo build --release -p driver-vivevr
+      - name: Build driver and switcher
+        run: cargo build --release -p driver-vivevr -p switch-gui
 
       - name: Check PowerShell scripts
         shell: pwsh
@@ -34,8 +34,10 @@ jobs:
           }
           if ($fail) { exit 1 }
 
-      - name: Upload driver DLL
+      - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: driver-vivevr-win64
-          path: target/release/driver_vivevr.dll
+          name: vivepro2-win64
+          path: |
+            target/release/driver_vivevr.dll
+            target/release/switch-gui.exe

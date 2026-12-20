@@ -1,0 +1,21 @@
+The Vive Pro 2 Driver installer will:
+
+  * Install the driver into the folder you choose. The default is
+    C:\Program Files\VivePro2-Driver.
+
+  * Add a Start Menu entry, "Vive Pro 2 Driver Switcher". It opens the
+    driver switcher, which you can use to switch between this driver
+    and the HTC viveVR driver, set the display resolution mode, or
+    switch back.
+
+  * Stop SteamVR while the driver files are replaced, then register the
+    new driver with SteamVR.
+
+  * Disable HTC's "VIVE Runtime Service" so it does not interfere with
+    the replacement driver.
+
+Uninstalling restores HTC's driver registration and re-enables its
+service, so SteamVR goes back to using the HTC driver.
+
+This software is licensed under the GNU General Public License v2,
+shown on the previous page.
