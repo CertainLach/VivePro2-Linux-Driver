@@ -5,6 +5,12 @@ on:
     tags:
       - 'v*'
 
+# The "Create GitHub Release" step (gh release create) needs write access
+# to repository contents. Without this, a read-only default GITHUB_TOKEN
+# (the default for newer repositories) makes that step fail with a 403.
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: windows-latest
