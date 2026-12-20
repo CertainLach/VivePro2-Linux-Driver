@@ -18,6 +18,13 @@
 					{ "value": "4", "label": "4896 x 2448 at 90 Hz" },
 					{ "value": "5", "label": "4896 x 2448 at 120 Hz" }
 				]
+			},
+			{
+				"name": "/settings/vivepro2/noiseCancel",
+				"type": "bool",
+				"control": "toggle",
+				"label": "Microphone noise cancellation",
+				"text": "Suppress background noise on the headset microphone. Applies immediately."
 			}
 		]
 	}

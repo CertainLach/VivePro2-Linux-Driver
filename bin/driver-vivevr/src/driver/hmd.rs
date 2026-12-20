@@ -348,12 +348,22 @@ fn run_status_updater(
 	// Real-time brightness: follow SteamVR's analog-gain slider (analogGain),
 	// which the Video-settings brightness slider writes.
 	let mut last_brightness = brightness_from_gain(ANALOG_GAIN.get());
+	let mut last_nc = NOISE_CANCEL.get();
 	while !stop.load(Ordering::Relaxed) {
 		let brightness = brightness_from_gain(ANALOG_GAIN.get());
 		if brightness != last_brightness {
 			last_brightness = brightness;
 			if let Err(e) = vive.set_brightness(brightness) {
 				warn!("brightness update failed: {e}");
+			}
+		}
+		// Real-time microphone noise cancellation: follow the vivepro2.noiseCancel
+		// toggle in the Vive Pro 2 settings section; applies without a restart.
+		let nc = NOISE_CANCEL.get();
+		if nc != last_nc {
+			last_nc = nc;
+			if let Err(e) = vive.toggle_noise_canceling(nc) {
+				warn!("noise-cancel update failed: {e}");
 			}
 		}
 		match vive.read_status(500)? {
