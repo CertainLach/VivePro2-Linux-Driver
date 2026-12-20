@@ -7,6 +7,30 @@ and HTC's `viveVR`, replacing the current two-script + elevation dance.
 
 ---
 
+## Status (implemented on this branch)
+
+- `dist/switch-gui.ps1` + `dist/Switch.bat` — WinForms **switch GUI** (live status, switch to
+  Vive Pro 2 / HTC, log). Reuses the `install.ps1` / `vive-runtime.ps1` logic and paths;
+  self-elevates via UAC. Logic verified against this machine (detects the active driver,
+  service state, and both install paths).
+- `dist/Install.bat` + `dist/README-INSTALL.txt` — zip install path + user docs.
+- `dist/install.ps1` — now also ships the switch GUI to the install dir, and **stops SteamVR**
+  before copying so the driver DLL is never locked.
+- `installer/setup.iss` — **Inno Setup installer**: stages the payload into `{tmp}` (auto-cleaned),
+  runs `install.ps1` (copy + register), disables the HTC service; uninstall stops SteamVR, restores
+  HTC registration, re-enables the service, and deletes the dir.
+- `.github/workflows/ci.yml` — build driver + PowerShell syntax check on push/PR.
+  `.github/workflows/release.yml` — on a `v*` tag: build driver, zip payload, compile the Inno
+  `Setup.exe`, and publish a GitHub Release with both.
+
+Decisions (per "use whatever is reusable ... proceed"):
+- Switch GUI = **PowerShell WinForms** (reuses the existing ps1 logic; no new toolchain; CI bundles it).
+- Installer = **Inno Setup**, compiled **in CI** (the CI-built artifact).
+- `default.vrsettings` resolution **left unchanged** (still ships `5`); the re-install-resets-mode
+  caveat is flagged under Risks for a follow-up decision, not changed here.
+
+---
+
 ## 1. What already exists (verified on this machine)
 
 | Piece | What it does | Elevation |

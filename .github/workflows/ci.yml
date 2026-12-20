@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build driver
+        run: cargo build --release -p driver-vivevr
+
+      - name: Check PowerShell scripts
+        shell: pwsh
+        run: |
+          $fail = $false
+          Get-ChildItem dist -Filter *.ps1 | ForEach-Object {
+            $errors = $null
+            [System.Management.Automation.Language.Parser]::ParseFile($_.FullName, [ref]$null, [ref]$errors) | Out-Null
+            if ($errors) {
+              Write-Host "::error file=$($_.Name)::$($_.Name): PowerShell parse error"
+              $errors | ForEach-Object { Write-Host $_.Message }
+              $fail = $true
+            }
+          }
+          if ($fail) { exit 1 }
+
+      - name: Upload driver DLL
+        uses: actions/upload-artifact@v4
+        with:
+          name: driver-vivevr-win64
+          path: target/release/driver_vivevr.dll

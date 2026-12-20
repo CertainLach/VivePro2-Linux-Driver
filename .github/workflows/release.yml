@@ -1,0 +1,69 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build driver
+        run: cargo build --release -p driver-vivevr
+
+      - name: Stage payload
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $pkg = 'build\VivePro2-Driver'
+          New-Item -ItemType Directory -Force -Path "$pkg\bin\win64\lens-distort" | Out-Null
+          New-Item -ItemType Directory -Force -Path "$pkg\resources\settings" | Out-Null
+          Copy-Item 'target\release\driver_vivevr.dll' "$pkg\bin\win64\driver_viveVR.dll" -Force
+          Copy-Item 'dist\bin\linux64\lens-distort\*' "$pkg\bin\win64\lens-distort\" -Force
+          Copy-Item 'dist\resources\settings\*' "$pkg\resources\settings\" -Force
+          Copy-Item 'dist\driver.vrdrivermanifest' "$pkg\" -Force
+          Copy-Item 'dist\install.ps1' "$pkg\" -Force
+          Copy-Item 'dist\switch-gui.ps1' "$pkg\" -Force
+          Copy-Item 'dist\Switch.bat' "$pkg\" -Force
+          Copy-Item 'dist\Install.bat' "$pkg\" -Force
+          Copy-Item 'dist\vive-runtime.ps1' "$pkg\" -Force
+          Copy-Item 'dist\README-INSTALL.txt' "$pkg\" -Force
+
+      - name: Build zip
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Compress-Archive -Path 'build\VivePro2-Driver' -DestinationPath 'build\VivePro2-Driver-win64.zip' -Force
+
+      - name: Install Inno Setup
+        run: choco install innosetup -y --no-progress
+
+      - name: Build installer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ver = "${{ github.ref_name }}" -replace '^v', ''
+          $iscc = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'
+          if (-not (Test-Path $iscc)) { $iscc = (Get-Command iscc).Source }
+          & $iscc "/DMyAppVersion=$ver" "/DPayloadDir=$env:GITHUB_WORKSPACE\build\VivePro2-Driver" "/DOutDir=$env:GITHUB_WORKSPACE\build\out" 'installer\setup.iss'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = '${{ github.ref_name }}'
+          $files = @('build\VivePro2-Driver-win64.zip')
+          $files += (Get-ChildItem 'build\out\*.exe' | ForEach-Object { $_.FullName })
+          gh release create $tag $files --title $tag --generate-notes
