@@ -6,3 +6,4 @@
 /dist/bin/win64/
 /native/diagnostics/*/bin/
 /native/diagnostics/*/build/
+/build/

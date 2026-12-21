@@ -1,0 +1,14 @@
+Installation is complete.
+
+  * A Start Menu entry, "Vive Pro 2 Driver Switcher", was added.
+    Open it at any time to switch SteamVR between this driver and
+    HTC's viveVR driver, to set the headset resolution mode, or to
+    switch back to HTC.
+
+  * SteamVR was stopped while the driver files were replaced. Start
+    SteamVR when you are ready to use the new driver.
+
+Uninstalling (Windows Settings > Apps) restores HTC's driver
+registration and re-enables its service.
+
+Click Next, then Finish, to exit the installer.

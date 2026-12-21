@@ -12,6 +12,7 @@ use std::{
 
 use crate::{
 	driver::{hmd_audio::HmdAudioKeys, hmd_input::HmdInput},
+	driver_context::get_interface,
 	driver_host::{hook_tracked_device_added, real_tracked_device_added},
 	setting,
 	settings::{set_properties, Property, PropertyValue, Setting, PROPERTIES},
@@ -24,17 +25,20 @@ use cppvtbl::{impl_vtables, HasVtable, VtableRef, WithVtables};
 use lens_distortion::{Eye, LensClient, LensLibrary, StubClient};
 use openvr::{ETrackedDeviceProperty, HmdVector2_t, IVRProperties, PropertyContainerHandle_t};
 use tracing::{error, info, instrument, warn};
-use vive_hid::{Mode, SteamDevice, ViveDevice};
+use vive_hid::{MAX_BRIGHTNESS, Mode, SteamDevice, ViveDevice};
 
 use crate::openvr::{
 	DistortionCoordinates_t, DriverPose_t, ETrackedDeviceClass, EVREye, EVRInitError,
 	ITrackedDeviceServerDriver, ITrackedDeviceServerDriverVtable, IVRDisplayComponent,
-	IVRDisplayComponentVtable, IVRDisplayComponent_Version, IVRServerDriverHostVtable,
+	IVRDisplayComponentVtable, IVRDisplayComponent_Version, IVRServerDriverHost,
+	IVRServerDriverHostVtable, IVRServerDriverHost_Version,
 };
 
 const HMD_RESOLUTION: Setting<i32> = setting!("vivepro2", "resolution");
-const BRIGHTNESS: Setting<i32> = setting!("vivepro2", "brightness");
 const NOISE_CANCEL: Setting<bool> = setting!("vivepro2", "noiseCancel");
+// SteamVR's built-in HMD brightness slider writes this global setting; the
+// driver mirrors it onto the panel's setbrightness command in real time.
+const ANALOG_GAIN: Setting<f32> = setting!("steamvr", "analogGain");
 
 const STATUS_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -43,6 +47,16 @@ fn map_eye(eye: EVREye) -> Eye {
 		EVREye::Eye_Left => Eye::Left,
 		EVREye::Eye_Right => Eye::Right,
 	}
+}
+
+/// Maps a SteamVR analog-gain value (0.0..=1.0) to the Vive Pro 2 brightness
+/// byte for real-time updates. The panel goes completely dark below ~8%, so
+/// the slider's full travel is mapped onto 10%..100% of panel brightness
+/// (13..130): a usable minimum at the bottom, full brightness at the top.
+fn brightness_from_gain(gain: f32) -> u8 {
+	const MIN_FRACTION: f32 = 0.10;
+	let fraction = MIN_FRACTION + gain.clamp(0.0, 1.0) * (1.0 - MIN_FRACTION);
+	(fraction * (MAX_BRIGHTNESS as f32)).round() as u8
 }
 
 fn set_hmd_properties(container: PropertyContainerHandle_t, mode: Mode) {
@@ -114,6 +128,21 @@ fn set_hmd_properties(container: PropertyContainerHandle_t, mode: Mode) {
 			Property::new(
 				ETrackedDeviceProperty::Prop_DSCBPPx16_Int32,
 				PropertyValue::Int32(dsc_bppx16),
+			),
+			// SteamVR's built-in HMD brightness slider (analog gain) - how the Index
+			// and other HMDs expose brightness. The driver mirrors the slider value
+			// (steamvr.analogGain) onto the panel's setbrightness command live.
+			Property::new(
+				ETrackedDeviceProperty::Prop_DisplaySupportsAnalogGain_Bool,
+				PropertyValue::Bool(true),
+			),
+			Property::new(
+				ETrackedDeviceProperty::Prop_DisplayMinAnalogGain_Float,
+				PropertyValue::Float(0.0),
+			),
+			Property::new(
+				ETrackedDeviceProperty::Prop_DisplayMaxAnalogGain_Float,
+				PropertyValue::Float(1.0),
 			),
 		],
 	);
@@ -304,9 +333,11 @@ pub struct HmdDriver {
 fn run_status_updater(
 	container: PropertyContainerHandle_t,
 	mut input: HmdInput,
+	mode: Mode,
+	device_index: u32,
 	stop: &AtomicBool,
 ) -> Result<()> {
-	let vive = ViveDevice::open_first()?;
+	let mut vive = ViveDevice::open_first()?;
 	vive.set_status_polling(true)?;
 	// let (overlay, overlay_ipd) = mpsc::channel();
 	// if let Err(err) = thread::Builder::new()
@@ -318,9 +349,29 @@ fn run_status_updater(
 	let mut audio_keys = HmdAudioKeys::default();
 	let mut last_ipd = 0;
 	let mut last_status = Instant::now();
+	// Real-time brightness: follow SteamVR's analog-gain slider (analogGain),
+	// which the Video-settings brightness slider writes.
+	let mut last_brightness = brightness_from_gain(ANALOG_GAIN.get());
+	let mut last_nc = NOISE_CANCEL.get();
 	while !stop.load(Ordering::Relaxed) {
-		match vive.read_status(500)? {
-			Some(status) => {
+		let brightness = brightness_from_gain(ANALOG_GAIN.get());
+		if brightness != last_brightness {
+			last_brightness = brightness;
+			if let Err(e) = vive.set_brightness(brightness) {
+				warn!("brightness update failed: {e}");
+			}
+		}
+		// Real-time microphone noise cancellation: follow the vivepro2.noiseCancel
+		// toggle in the Vive Pro 2 settings section; applies without a restart.
+		let nc = NOISE_CANCEL.get();
+		if nc != last_nc {
+			last_nc = nc;
+			if let Err(e) = vive.toggle_noise_canceling(nc) {
+				warn!("noise-cancel update failed: {e}");
+			}
+		}
+		match vive.read_status(500) {
+			Ok(Some(status)) => {
 				last_status = Instant::now();
 				if let Err(e) = input.update(&status) {
 					warn!("hmd input update failed: {e}")
@@ -342,15 +393,141 @@ fn run_status_updater(
 					// }
 				}
 			}
-			None if last_status.elapsed() > STATUS_TIMEOUT => {
+			Ok(None) if last_status.elapsed() > STATUS_TIMEOUT => {
 				warn!("no hmd status reports, re-enabling polling");
-				vive.set_status_polling(true)?;
+				if let Err(e) = vive.set_status_polling(true) {
+					warn!("status polling re-enable failed: {e}");
+				}
 				last_status = Instant::now();
 			}
-			None => {}
+			Ok(None) => {}
+			Err(err) => {
+				// Cable yank / linkbox power loss. Previously this error unwound
+				// the whole thread (finding 1): status polling, IPD, HMD buttons
+				// and the brightness mirror died for the rest of the session, and
+				// nothing reprogrammed the video bridge (finding 2: `set_mode`
+				// only ever ran in `prepare_hmd` at Init), so a power-cycled
+				// bridge stayed dark until SteamVR restarted. Watch for
+				// re-enumeration instead and replay the bridge bring-up.
+				warn!("hmd hid error ({err}); watching for reconnect");
+				if !wait_for_reconnect(&mut vive, mode, stop) {
+					return Ok(());
+				}
+				// Re-supply the DSC/display table that Activate sets at boot. The
+				// compositor consumes props 2110/2111/2112 (DSC) only at mode-set,
+				// and the reconnect path never re-ran this, so after a yank the
+				// GPU-side DSC engine was never re-armed -> DSC-only black. Same
+				// values, idempotent.
+				set_hmd_properties(container, mode);
+				// Bridge is back and reporting; nudge the compositor to re-modeset.
+				nudge_compositor_remodeset(device_index, mode);
+				last_status = Instant::now();
+				last_brightness = brightness_from_gain(ANALOG_GAIN.get());
+				last_nc = NOISE_CANCEL.get();
+			}
 		}
 	}
 	Ok(())
+}
+
+/// Blocks until the HMD re-enumerates on the bus (or `stop` is requested),
+/// then replays the bridge bring-up that `prepare_hmd` performs at Init:
+/// codec registers + panel-ready, the display mode (which ends in a
+/// `chipreset` that can drop the HID interface again - hence the second
+/// reopen), status polling, noise-cancel and brightness. Returns false only
+/// when `stop` was requested while watching.
+fn wait_for_reconnect(vive: &mut ViveDevice, mode: Mode, stop: &AtomicBool) -> bool {
+	while !stop.load(Ordering::Relaxed) {
+		thread::sleep(Duration::from_millis(500));
+		if let Ok(fresh) = ViveDevice::open_first() {
+			*vive = fresh;
+			break;
+		}
+	}
+	if stop.load(Ordering::Relaxed) {
+		return false;
+	}
+	info!("hmd reappeared; reprogramming bridge for mode {}", mode.id);
+	for attempt in 1..=2 {
+		// The HID interface can appear before the bridge's MCU has finished
+		// booting; writes that land mid-boot are accepted but never take
+		// effect. Settle before touching the bridge.
+		thread::sleep(Duration::from_millis(2000));
+		if let Err(e) = vive.prepare_display() {
+			warn!("reconnect: prepare_display failed: {e}");
+		}
+		if let Err(e) = vive.set_mode(mode.id) {
+			warn!("reconnect: set_mode failed: {e}");
+		}
+		// The `chipreset` inside set_mode settles the bridge and may
+		// re-enumerate the HID interface; give it time and pick up the fresh
+		// handle if so.
+		thread::sleep(Duration::from_millis(1500));
+		if let Ok(fresh) = ViveDevice::open_first() {
+			*vive = fresh;
+		}
+		if let Err(e) = vive.set_status_polling(true) {
+			warn!("reconnect: status polling enable failed: {e}");
+		}
+		// Verify the bridge is actually alive this time: a status report
+		// proves the MCU is up and the HID path is live, not just accepted.
+		let mut alive = false;
+		for _ in 0..8 {
+			match vive.read_status(250) {
+				Ok(Some(_)) => {
+					alive = true;
+					break;
+				}
+				Ok(None) => {}
+				Err(_) => break,
+			}
+		}
+		if alive {
+			info!("bridge reprogrammed and reporting status (attempt {attempt})");
+			if let Err(e) = vive.toggle_noise_canceling(NOISE_CANCEL.get()) {
+				warn!("reconnect: noise-cancel re-apply failed: {e}");
+			}
+			if let Err(e) = vive.set_brightness(brightness_from_gain(ANALOG_GAIN.get())) {
+				warn!("reconnect: brightness re-apply failed: {e}");
+			}
+			return true;
+		}
+		warn!("bridge not reporting after reprogram (attempt {attempt}); retrying");
+	}
+	warn!("resuming status loop without bridge verification");
+	if let Err(e) = vive.toggle_noise_canceling(NOISE_CANCEL.get()) {
+		warn!("reconnect: noise-cancel re-apply failed: {e}");
+	}
+	if let Err(e) = vive.set_brightness(brightness_from_gain(ANALOG_GAIN.get())) {
+		warn!("reconnect: brightness re-apply failed: {e}");
+	}
+	true
+}
+
+/// Empirical re-modeset trigger (see `agents/reconnect-black-screen.md`).
+///
+/// After a yank the compositor's NvAPI direct-mode display goes stale and never
+/// re-runs `Creating nvapi display`, so the HMD stays black even though the bridge
+/// has been reprogrammed and the DP sink re-locked. `SetRecommendedRenderTargetSize`
+/// is the only push-based driver -> compositor lever that touches the display path;
+/// re-asserting the current per-eye render-target size may make the compositor
+/// re-evaluate and re-create its display. Empirically a no-op (confirmed
+/// 2026-12-20): the compositor ignores it and never re-runs `Creating nvapi
+/// display`. Kept as a hook in case a push-based re-modeset lever is found.
+fn nudge_compositor_remodeset(device_index: u32, mode: Mode) {
+	let host = match get_interface::<IVRServerDriverHostVtable>(IVRServerDriverHost_Version) {
+		Ok(host) => host,
+		Err(err) => {
+			warn!("remodeset nudge: driver host unavailable: {err}");
+			return;
+		}
+	};
+	// Per-eye render-target size, matching IVRDisplayComponent::GetRecommendedRenderTargetSize.
+	let (width, height) = (mode.width / 2, mode.height);
+	info!(
+		"remodeset nudge: SetRecommendedRenderTargetSize(device {device_index}, {width}x{height})"
+	);
+	host.SetRecommendedRenderTargetSize(device_index, width, height);
 }
 
 impl ITrackedDeviceServerDriver for HmdDriver {
@@ -369,11 +546,13 @@ impl ITrackedDeviceServerDriver for HmdDriver {
 
 		self.status_updater_stop.store(false, Ordering::Relaxed);
 		let stop = self.status_updater_stop.clone();
+		let mode = self.mode;
+		let device_index = unObjectId;
 		match thread::Builder::new()
 			.name("vive-status".to_owned())
 			.spawn(move || {
 				if let Err(err) = HmdInput::new(container)
-					.and_then(|input| run_status_updater(container, input, &stop))
+					.and_then(|input| run_status_updater(container, input, mode, device_index, &stop))
 				{
 					error!("status updater failed: {err}");
 				}
@@ -515,13 +694,13 @@ pub fn prepare_hmd() -> Result<()> {
 		vive.toggle_noise_canceling(nc)?;
 	}
 	{
-		let mut brightness = BRIGHTNESS.get();
-		if brightness == 0 {
-			brightness = 130;
-		}
-		BRIGHTNESS.set(brightness);
-
-		vive.set_brightness(brightness as u8)?;
+		// Brightness is driven at runtime by SteamVR's analog-gain slider
+		// (steamvr.analogGain); apply the current value here and let the
+		// status-thread watcher keep it in sync.
+		let gain = ANALOG_GAIN.get().clamp(0.0, 1.0);
+		let brightness = brightness_from_gain(gain);
+		info!("display brightness: gain {gain:.3} -> {brightness}");
+		vive.set_brightness(brightness)?;
 	}
 
 	let vive_config = vive.read_config()?;

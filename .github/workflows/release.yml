@@ -1,0 +1,65 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+# The "Create GitHub Release" step (gh release create) needs write access
+# to repository contents. Without this, a read-only default GITHUB_TOKEN
+# (the default for newer repositories) makes that step fail with a 403.
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build driver and switcher
+        run: cargo build --release -p driver-vivevr -p switch-gui
+
+      - name: Stage payload
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $pkg = 'build\VivePro2-Driver'
+          New-Item -ItemType Directory -Force -Path "$pkg\bin\win64\lens-distort" | Out-Null
+          New-Item -ItemType Directory -Force -Path "$pkg\resources\settings" | Out-Null
+          Copy-Item 'target\release\driver_vivevr.dll' "$pkg\bin\win64\driver_viveVR.dll" -Force
+          Copy-Item 'target\release\switch-gui.exe' "$pkg\switch-gui.exe" -Force
+          Copy-Item 'dist\bin\linux64\lens-distort\*' "$pkg\bin\win64\lens-distort\" -Force
+          Copy-Item 'dist\resources\settings\*' "$pkg\resources\settings\" -Force
+          Copy-Item 'dist\driver.vrdrivermanifest' "$pkg\" -Force
+          Copy-Item 'dist\install.ps1' "$pkg\" -Force
+          Copy-Item 'dist\vive-runtime.ps1' "$pkg\" -Force
+
+      - name: Install Inno Setup
+        run: choco install innosetup -y --no-progress
+
+      - name: Build installer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ver = "${{ github.ref_name }}" -replace '^v', ''
+          $iscc = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'
+          if (-not (Test-Path $iscc)) { $iscc = (Get-Command iscc).Source }
+          & $iscc "/DMyAppVersion=$ver" "/DPayloadDir=$env:GITHUB_WORKSPACE\build\VivePro2-Driver" "/DOutDir=$env:GITHUB_WORKSPACE\build\out" 'installer\setup.iss'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = '${{ github.ref_name }}'
+          $files = @(Get-ChildItem 'build\out\*.exe' | ForEach-Object { $_.FullName })
+          gh release create $tag $files --title $tag --generate-notes

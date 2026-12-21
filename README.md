@@ -22,7 +22,7 @@ SteamVR common headset driver `driver_lighthouse`, which is used for OG Vive, tr
 ### TODO
 
 - Configuration utilities - most of reconfiguration (resolution, noise cancelation, brightness, lighthouse power management) abilities are already reverse-engineered, they just aren't easly configurable, some GUI utility should be written
-- Focus knob overlay (Some third-party may work though). Focusing does work, but there is no visual helper.
+- Driver-drawn IPD overlay helper - not implemented (the `run_ipd_overlay` stub in `hmd.rs` is commented out). The headset's IPD *is* read live and mirrored into SteamVR, though (see Configuration), so SteamVR's built-in IPD UI serves as the visual helper.
 - Audio output is not targeted to correct device yet (You need to manually switch it every time), it should be possible to implement this feature in this driver however
 - Front facing camera noise - can be solved with some kernel tinkering (UVC driver)
 - Front facing camera distortion - distortion matrix should be submitted to SteamVR
@@ -63,7 +63,7 @@ If older version of this driver (which replaced `driver_lighthouse.so`) was inst
 
 The replacement can be built and used on Windows with SteamVR's lighthouse tracking and DirectMode 009 support. VIVE Console is not required during normal use.
 
-See [WINDOWS.md](WINDOWS.md) for build and installation instructions, HTC runtime isolation, recommended settings, display modes, limitations, and restoration.
+See [WINDOWS.md](WINDOWS.md) for the prebuilt installer, build-from-source instructions, the driver switcher, HTC runtime isolation, recommended settings, display modes, limitations, and restoration.
 
 ## Configuration
 
@@ -84,17 +84,15 @@ Reconfigures helmet to specified resolution/framerate before startup
 
 Similar to original vive console utility
 
-`vivepro2.brightness`: `1-130`, 130 by default
-
-Display brightness
-
-Original vive console seems to fade from 0 to 130 on start, and then no longer touch this setting
+Display brightness is adjusted live with the SteamVR brightness slider, which writes the `steamvr.analogGain` setting; the driver mirrors it onto the panel. There is no `vivepro2.brightness` key.
 
 `vivepro2.noiseCancel`: `true/false`, disabled by default
 
 Toggle built-in microphone noise canceling
 
 Similar option exists in vive console
+
+IPD is handled live: the driver polls the headset's IPD sensor and writes `Prop_UserIpdMeters_Float` to the HMD property container whenever the value changes (logged as `ipd changed: ...` in `vrserver.txt`), so SteamVR's IPD setting and rendering follow the headset without a restart. The driver does not draw its own IPD overlay.
 
 ## Required kernel patches
 

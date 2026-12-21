@@ -38,6 +38,8 @@ pub fn get_hidapi() -> Result<&'static HidApi> {
 
 const STEAM_VID: u16 = 0x28de;
 const STEAM_PID: u16 = 0x2300;
+/// Maximum panel brightness accepted by the `setbrightness` command.
+pub const MAX_BRIGHTNESS: u8 = 130;
 
 #[derive(Deserialize, Debug)]
 pub struct ConfigDevice {
@@ -358,7 +360,7 @@ impl ViveDevice {
 		VIVE_PRO_2_MODES.into_iter().collect()
 	}
 	pub fn prepare_display(&self) -> Result<(), Error> {
-		self.set_brightness(130)?;
+		self.set_brightness(MAX_BRIGHTNESS)?;
 		for command in [
 			"codecreg=9c9,8c",
 			"codecreg=9c8,a4",
@@ -395,7 +397,7 @@ impl ViveDevice {
 		self.write_feature(
 			0x04,
 			0x2970,
-			format!("setbrightness,{},1000,1000", brightness.min(130)).as_bytes(),
+			format!("setbrightness,{},1000,1000", brightness.min(MAX_BRIGHTNESS)).as_bytes(),
 		)
 	}
 	pub fn set_status_polling(&self, enabled: bool) -> Result<(), Error> {

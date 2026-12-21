@@ -49,6 +49,7 @@ macro_rules! impl_setting {
 }
 impl_setting!(i32, GetInt32, SetInt32, 0);
 impl_setting!(bool, GetBool, SetBool, false);
+impl_setting!(f32, GetFloat, SetFloat, 0.0);
 
 const STRING_SIZE: usize = 65535;
 impl Setting<String> {
