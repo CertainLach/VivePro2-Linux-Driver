@@ -1,22 +1,27 @@
-use std::{
-	env,
-	path::PathBuf,
-	result,
-	sync::{LazyLock, OnceLock},
-};
+#[cfg(not(windows))]
+use std::sync::LazyLock;
+use std::{env, path::PathBuf, result, sync::OnceLock};
 
+#[cfg(not(windows))]
 use champagne::{
 	override_import,
 	unix::{HostThread, VirtualPeb},
 	FinishedPeImage, PeImage,
 };
 use serde_json::Value;
+
+mod htc;
+pub use htc::HtcLens;
 use tracing::info_span;
 
 #[derive(thiserror::Error, Debug)]
 pub enum Error {
+	#[cfg(not(windows))]
 	#[error("champagne: {0}")]
 	Champagne(#[from] champagne::Error),
+	#[cfg(windows)]
+	#[error("libloading: {0}")]
+	Libloading(#[from] libloading::Error),
 	#[error("fatal: {0}")]
 	Fatal(&'static str),
 	#[error("lens library failed to load: {0}")]
@@ -39,7 +44,7 @@ pub struct DistortOutput {
 	pub blue: [f32; 2],
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct LeftRightTopBottom {
 	pub left: f32,
 	pub right: f32,
@@ -63,9 +68,12 @@ pub trait LensClient {
 
 pub struct LensLibrary(&'static LensLibraryMethods);
 struct LensLibraryMethods {
+	#[cfg(windows)]
+	_libraries: Vec<&'static libloading::Library>,
 	init: unsafe extern "win64" fn() -> u32,
 	set_resolution: unsafe extern "win64" fn(width: u32, height: u32) -> u32,
-	load_json_str: unsafe extern "win64" fn(str: *const u8, len: usize) -> u32,
+	// mode 3 substitutes intrinsics2/grow_for_undistort2; mode 2 selects standard calibration.
+	load_json_str: unsafe extern "win64" fn(str: *const u8, len: usize, mode: u32) -> u32,
 	distort_uv: unsafe extern "win64" fn(
 		eye: u32,
 		color: u32,
@@ -78,6 +86,7 @@ struct LensLibraryMethods {
 	intrinsic: unsafe extern "win64" fn(eye: u32, out: *mut [f32; 9]) -> u32,
 }
 impl LensLibraryMethods {
+	#[cfg(not(windows))]
 	fn new(m: FinishedPeImage) -> Result<Self> {
 		let init = unsafe { m.exported_fn("init")? };
 		let set_resolution = unsafe { m.exported_fn("setResolution")? };
@@ -95,6 +104,27 @@ impl LensLibraryMethods {
 			intrinsic,
 		})
 	}
+	#[cfg(windows)]
+	fn new_native(libraries: Vec<&'static libloading::Library>) -> Result<Self> {
+		let m = libraries.last().expect("lens library is loaded last");
+		let init = unsafe { *m.get(b"init")? };
+		let set_resolution = unsafe { *m.get(b"setResolution")? };
+		let load_json_str = unsafe { *m.get(b"loadJsonStr")? };
+		let distort_uv = unsafe { *m.get(b"distortUV")? };
+		let grow_for_undistort = unsafe { *m.get(b"getGrowForUndistort")? };
+		let intrinsic = unsafe { *m.get(b"getIntrinsic")? };
+
+		Ok(Self {
+			_libraries: libraries,
+			init,
+			set_resolution,
+			load_json_str,
+			distort_uv,
+			grow_for_undistort,
+			intrinsic,
+		})
+	}
+
 	fn init(&self) -> Result<()> {
 		ensure!(unsafe { (self.init)() } == 0);
 		Ok(())
@@ -104,7 +134,7 @@ impl LensLibraryMethods {
 		Ok(())
 	}
 	fn load_json_str(&self, str: &str) -> Result<()> {
-		ensure!(unsafe { (self.load_json_str)(str.as_ptr(), str.len()) } == 0);
+		ensure!(unsafe { (self.load_json_str)(str.as_ptr(), str.len(), 2) } == 0);
 		Ok(())
 	}
 
@@ -125,13 +155,16 @@ impl LensLibraryMethods {
 		Ok([a, b])
 	}
 }
+#[cfg(not(windows))]
 static PEB: LazyLock<VirtualPeb> = LazyLock::new(VirtualPeb::new);
 static LIBRARY: OnceLock<Result<LensLibraryMethods, String>> = OnceLock::new();
 
+#[cfg(not(windows))]
 thread_local! {
 	static GUEST_THREAD: HostThread<'static> = HostThread::attach(&PEB);
 }
 
+#[cfg(not(windows))]
 fn in_guest<T>(f: impl FnOnce() -> T) -> T {
 	GUEST_THREAD.with(|thread| {
 		let _entered = thread.enter();
@@ -139,6 +172,12 @@ fn in_guest<T>(f: impl FnOnce() -> T) -> T {
 	})
 }
 
+#[cfg(windows)]
+fn in_guest<T>(f: impl FnOnce() -> T) -> T {
+	f()
+}
+
+#[cfg(not(windows))]
 fn load_library() -> Result<LensLibraryMethods> {
 	let libs = find_libs()
 		.unwrap_or_default()
@@ -187,6 +226,27 @@ fn load_library() -> Result<LensLibraryMethods> {
 	};
 
 	let m = LensLibraryMethods::new(m)?;
+	m.init()?;
+	m.set_resolution(2448, 2448)?;
+	Ok(m)
+}
+
+#[cfg(windows)]
+fn load_library() -> Result<LensLibraryMethods> {
+	let libs = find_libs().ok_or(Error::Fatal("lens library path is unavailable"))?;
+	let mut libraries = Vec::new();
+	for lib in [
+		"vcruntime140.dll",
+		"msvcp140.dll",
+		"opencv_world346.dll",
+		"LibLensDistortion.dll",
+	] {
+		let _span = info_span!("lib", lib).entered();
+		let library = unsafe { libloading::Library::new(libs.join(lib)) }?;
+		libraries.push(Box::leak(Box::new(library)) as &'static libloading::Library);
+	}
+
+	let m = LensLibraryMethods::new_native(libraries)?;
 	m.init()?;
 	m.set_resolution(2448, 2448)?;
 	Ok(m)

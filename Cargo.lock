@@ -1104,6 +1104,7 @@ name = "lens-distortion"
 version = "0.1.0"
 dependencies = [
  "champagne",
+ "libloading",
  "process_path",
  "serde_json",
  "test-log",

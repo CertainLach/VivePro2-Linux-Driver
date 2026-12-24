@@ -11,7 +11,11 @@ thiserror = "1.0.50"
 tracing = "0.1.40"
 serde_json = "1.0.108"
 
+[target.'cfg(not(windows))'.dependencies]
 champagne = { git = "https://github.com/CertainLach/champagne" }
+
+[target.'cfg(windows)'.dependencies]
+libloading = "0.8.1"
 
 [dev-dependencies]
 test-log = { version = "0.2.21", features = ["trace"] }
