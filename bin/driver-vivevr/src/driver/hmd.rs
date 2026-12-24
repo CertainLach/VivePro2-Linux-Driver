@@ -20,7 +20,7 @@ use crate::{
 	Error, Result,
 };
 use cppvtbl::{impl_vtables, HasVtable, VtableRef, WithVtables};
-use lens_distortion::{Eye, LensClient, LensLibrary, StubClient};
+use lens_distortion::{Eye, HtcLens, LeftRightTopBottom, LensClient, LensLibrary, StubClient};
 use openvr::{ETrackedDeviceProperty, HmdVector2_t, IVRProperties, PropertyContainerHandle_t};
 use tracing::{error, info, instrument, warn};
 use vive_hid::{Mode, SteamDevice, ViveDevice};
@@ -33,6 +33,7 @@ use crate::openvr::{
 
 const HMD_RESOLUTION: Setting<i32> = setting!("vivepro2", "resolution");
 const BRIGHTNESS: Setting<i32> = setting!("vivepro2", "brightness");
+const LENS_BACKEND: Setting<String> = setting!("vivepro2", "lensBackend");
 const NOISE_CANCEL: Setting<bool> = setting!("vivepro2", "noiseCancel");
 
 const STATUS_TIMEOUT: Duration = Duration::from_secs(2);
@@ -97,6 +98,8 @@ fn set_hmd_properties(container: PropertyContainerHandle_t, mode: Mode) {
 struct HmdDisplay {
 	lens: Rc<dyn LensClient>,
 	mode: Mode,
+	projections: [LeftRightTopBottom; 2],
+	inverse: bool,
 }
 
 impl IVRDisplayComponent for HmdDisplay {
@@ -164,32 +167,27 @@ impl IVRDisplayComponent for HmdDisplay {
 		pfTop: *mut f32,
 		pfBottom: *mut f32,
 	) {
-		let project = |lens: &dyn LensClient| -> Result<()> {
-			let result = lens.project(map_eye(eEye))?;
-			unsafe {
-				*pfLeft = result.left;
-				*pfRight = result.right;
-				if lens.matrix_needs_inversion()? {
-					*pfTop = result.bottom;
-					*pfBottom = result.top;
-				} else {
-					*pfTop = result.top;
-					*pfBottom = result.bottom;
-				}
+		let result = self.projections[map_eye(eEye) as usize];
+		unsafe {
+			*pfLeft = result.left;
+			*pfRight = result.right;
+			if self.inverse {
+				*pfTop = result.bottom;
+				*pfBottom = result.top;
+			} else {
+				*pfTop = result.top;
+				*pfBottom = result.bottom;
 			}
-			Ok(())
-		};
-		if let Err(err) = project(&*self.lens) {
-			error!("failed: {}", err);
-			project(&StubClient).expect("stub projection never fails");
 		}
 	}
 
 	#[instrument(skip(self))]
 	fn ComputeDistortion(&self, eEye: EVREye, fU: f32, fV: f32) -> DistortionCoordinates_t {
 		let distort = |lens: &dyn LensClient| -> Result<DistortionCoordinates_t> {
-			let inverse = lens.matrix_needs_inversion()?;
-			let result = lens.distort(map_eye(eEye), [fU, if inverse { 1.0 - fV } else { fV }])?;
+			let result = lens.distort(
+				map_eye(eEye),
+				[fU, if self.inverse { 1.0 - fV } else { fV }],
+			)?;
 			Ok(DistortionCoordinates_t {
 				rfRed: result.red,
 				rfGreen: result.green,
@@ -420,18 +418,51 @@ pub fn prepare_hmd() -> Result<()> {
 
 	let vive_config = vive.read_config()?;
 
-	let lens = LensLibrary::new()
-		.and_then(|e| {
-			e.set_config(vive_config.inhouse_lens_correction.clone())?;
-			Ok(e)
-		})
-		.map(|v| Rc::new(v) as Rc<dyn LensClient>)
-		.unwrap_or_else(|e| {
-			fatal(format!("Lens distortion library is failed to load, HMD image most probaly will be distorted and unusable.\nError: {e}"));
-			Rc::new(StubClient)
-		});
+	let lens_json = vive_config.inhouse_lens_correction.clone();
+	let mut builtin_lens: Option<Rc<dyn LensClient>> = None;
+	if LENS_BACKEND.get().eq_ignore_ascii_case("dll") {
+		info!("using LibLensDistortion.dll lens model (vivepro2.lensBackend=dll)");
+	} else {
+		match HtcLens::from_inhouse_json(lens_json.clone()) {
+			Ok(model) => {
+				info!("using built-in pure-Rust HTC lens model");
+				builtin_lens = Some(Rc::new(model));
+			}
+			Err(err) => {
+				warn!(
+					"built-in HTC lens model failed to load ({err}); falling back to LibLensDistortion.dll"
+				);
+			}
+		}
+	}
+	let lens = builtin_lens.unwrap_or_else(|| {
+		LensLibrary::new()
+			.and_then(|e| {
+				e.set_config(lens_json.clone())?;
+				Ok(e)
+			})
+			.map(|v| Rc::new(v) as Rc<dyn LensClient>)
+			.unwrap_or_else(|e| {
+				fatal(format!("Lens distortion library is failed to load, HMD image most probaly will be distorted and unusable.\nError: {e}"));
+				Rc::new(StubClient)
+			})
+	});
 
-	let display = Box::leak(Box::new(WithVtables::new(HmdDisplay { lens, mode })));
+	let projections = [Eye::Left, Eye::Right].map(|eye| {
+		lens.project(eye).unwrap_or_else(|err| {
+			error!("failed to query lens projection: {err}");
+			StubClient
+				.project(eye)
+				.expect("stub projection never fails")
+		})
+	});
+	let inverse = projections[0].top > projections[0].bottom;
+	let display = Box::leak(Box::new(WithVtables::new(HmdDisplay {
+		lens,
+		mode,
+		projections,
+		inverse,
+	})));
 	let display = VtableRef::into_raw_mut(HasVtable::<IVRDisplayComponentVtable>::get_mut(display))
 		as *mut c_void;
 	PREPARED_HMD
